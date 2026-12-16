@@ -1,0 +1,207 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'ADP-VPC for us-east-1 (N. Virginia) with 2 Public Subnets (/20), 1 Private DB Subnet (/20), IGW, 3 Route Tables, and SSH Security Group'
+
+Parameters:
+  VpcName:
+    Description: Name tag for the VPC
+    Type: String
+    Default: ADP-VPC
+
+  VpcCIDR:
+    Description: Private IPv4 CIDR block for the VPC (65,536 IPs)
+    Type: String
+    Default: 172.24.0.0/16
+
+  PublicSubnet1CIDR:
+    Description: CIDR for Public Subnet 1 (4,096 IPs)
+    Type: String
+    Default: 172.24.0.0/20
+
+  PublicSubnet2CIDR:
+    Description: CIDR for Public Subnet 2 (4,096 IPs)
+    Type: String
+    Default: 172.24.16.0/20
+
+  PrivateDBSubnetCIDR:
+    Description: CIDR for Private Database Subnet (4,096 IPs)
+    Type: String
+    Default: 172.24.32.0/20
+
+  AllowedSSHIP:
+    Description: Your public IPv4 address in CIDR notation for SSH access
+    Type: String
+    Default: 85.255.235.125/32
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/32$'
+    ConstraintDescription: Must be a valid single IPv4 CIDR block ending in /32 (e.g., 85.255.235.125/32)
+
+Resources:
+  # 1. VPC
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCIDR
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Ref VpcName
+
+  # 2. Internet Gateway & Attachment
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-IGW'
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref VPC
+
+  # 3. Subnets (N. Virginia - us-east-1)
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: us-east-1a
+      CidrBlock: !Ref PublicSubnet1CIDR
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-Public-Subnet-1'
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: us-east-1b
+      CidrBlock: !Ref PublicSubnet2CIDR
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-Public-Subnet-2'
+
+  PrivateDBSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: us-east-1a
+      CidrBlock: !Ref PrivateDBSubnetCIDR
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-Private-DB-Subnet'
+
+  # 4. Route Table 1 (Public Subnet 1 -> IGW)
+  PublicRouteTable1:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-Public-RT-1'
+
+  PublicRoute1:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable1
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable1
+      SubnetId: !Ref PublicSubnet1
+
+  # 5. Route Table 2 (Public Subnet 2 -> IGW)
+  PublicRouteTable2:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-Public-RT-2'
+
+  PublicRoute2:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable2
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable2
+      SubnetId: !Ref PublicSubnet2
+
+  # 6. Route Table 3 (Private DB Subnet - Local VPC traffic only)
+  PrivateDBRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-Private-DB-RT'
+
+  PrivateDBSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateDBRouteTable
+      SubnetId: !Ref PrivateDBSubnet
+
+  # 7. Security Group (Inbound SSH from your IP only, Outbound Allow All)
+  SSHSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow inbound SSH from my IP only and allow all outbound traffic
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedSSHIP
+          Description: Allow SSH from 85.255.235.125
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+          Description: Allow all outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub '${VpcName}-SSH-SG'
+
+Outputs:
+  VPCId:
+    Description: VPC ID
+    Value: !Ref VPC
+    Export:
+      Name: !Sub '${AWS::StackName}-VPC-ID'
+
+  PublicSubnet1Id:
+    Description: Public Subnet 1 ID (us-east-1a)
+    Value: !Ref PublicSubnet1
+    Export:
+      Name: !Sub '${AWS::StackName}-PublicSubnet1-ID'
+
+  PublicSubnet2Id:
+    Description: Public Subnet 2 ID (us-east-1b)
+    Value: !Ref PublicSubnet2
+    Export:
+      Name: !Sub '${AWS::StackName}-PublicSubnet2-ID'
+
+  PrivateDBSubnetId:
+    Description: Private Database Subnet ID (us-east-1a)
+    Value: !Ref PrivateDBSubnet
+    Export:
+      Name: !Sub '${AWS::StackName}-PrivateDBSubnet-ID'
+
+  SSHSecurityGroupId:
+    Description: SSH Security Group ID
+    Value: !Ref SSHSecurityGroup
+    Export:
+      Name: !Sub '${AWS::StackName}-SSH-SG-ID'
